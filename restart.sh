@@ -1,34 +1,32 @@
 #!/bin/bash
-set -e
+# Back up the volumes, sync ./mods into the data volume and recreate the container.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
 
 # Environment variables
+# shellcheck disable=SC1091
 source /etc/environment
 
-# Stop the application
-sudo docker compose down
+# Mods are loaded from /data/mods; docker-compose.yml mounts
+# /var/www/minecraft-server/volumes/data as /data.
+MODS_TARGET_DIR="/var/www/minecraft-server/volumes/data/mods"
 
-# Backup process
-TIMESTAMP=$(date +"%d%m%Y-%H%M%S")
-BACKUP_DIR="/var/www/minecraft-server/backups"
+# Stop, back up and leave the server stopped while the mods are replaced
+bash "$SCRIPT_DIR/backup.sh" --no-restart
 
-mkdir -p "$BACKUP_DIR"
-BACKUP_FILE="$BACKUP_DIR/volumes-$timestamp.zip"
-
-echo "Creating backup of /volumes at $BACKUP_FILE"
-zip -r "$BACKUP_FILE" /var/www/minecraft-server/volumes
-
-echo "Removing backups older than 30 days"
-find "$BACKUP_DIR" -name "*.zip" -type f -mtime +30 -exec rm {} \;
-
-echo "Backup completed successfully"
-
-# Update the modpack
+# Update the mods
 echo "Copying server mods"
-if [ -d "./data/server/nogui/mods" ]; then
-  rm -rf ./data/server/nogui/mods
-  cp -r ./mods /var/www/minecraft-server/volumes/server/nogui
+shopt -s nullglob
+MOD_FILES=("$SCRIPT_DIR"/mods/*.jar)
+shopt -u nullglob
+if [ "${#MOD_FILES[@]}" -gt 0 ]; then
+    rm -rf "$MODS_TARGET_DIR"
+    mkdir -p "$MODS_TARGET_DIR"
+    cp -v "${MOD_FILES[@]}" "$MODS_TARGET_DIR/"
 else
-  echo "No server mods found"
+    echo "No .jar files in ./mods, keeping the current mods in $MODS_TARGET_DIR"
 fi
 
 # Build and run the application
