@@ -25,11 +25,11 @@ This repository is a set of shell scripts around the [`itzg/minecraft-server`](h
 
 ## Features
 
-- **Interactive or flag-driven setup**: `install.sh` accepts flags or prompts for missing values.
+- **Interactive or flag-driven setup**: `install.sh` accepts flags or prompts for missing values. Re-running it keeps the existing world unless you confirm the reset or pass `--force`.
 - **Vanilla or Forge**: `TYPE=VANILLA` or `TYPE=FORGE`; Forge mods are copied from `./mods`.
 - **RCON enabled** for remote console access (for example with `mcrcon`).
 - **Zip backups** of the whole volume directory, with automatic deletion of backups older than 30 days.
-- **Restore** from a selected backup file.
+- **Restore** from a selected backup file; the current volumes are moved aside, not deleted.
 - **Clean reset** of world data, with a confirmation prompt.
 - **Reverse SSH tunnel** for the game and RCON ports, installed as the `minecraft-tunnel` systemd service.
 - Performance defaults: Aikar JVM flags, log timestamps, timezone `America/Lima`.
@@ -117,9 +117,16 @@ sudo docker ps            # container "minecraft-server" should be running
 | `-t` | Server type | `vanilla`, `forge` | `vanilla` (prompt) |
 | `-r` | RAM for the JVM / container | `4G`, `12G` | `4G` |
 | `-p` | RCON password | any string | none |
+| `-f`, `--force` | Delete the existing world data (after a backup) without asking | | off |
 | `-h` | Show help | | |
 
-Missing options are asked interactively. **Warning:** `install.sh` runs `backup.sh` and then deletes `/var/www/minecraft-server/volumes/data`, so the server starts with a fresh world.
+Missing options are asked interactively. If `/var/www/minecraft-server/volumes/data` already holds data, `install.sh`:
+
+1. runs `backup.sh --no-restart` (stops the server and zips the volumes) and aborts if the backup fails;
+2. asks whether to delete the existing world (default **No**). With `-f` / `--force` it deletes it without asking; without a terminal and without `--force` it keeps it;
+3. regenerates `.env` and, for Forge, replaces `volumes/data/mods` with `./mods/*.jar`.
+
+The server is left stopped; start it with `bash deploy.sh`.
 
 Mods must match the Minecraft/Forge version. A Forge installer JAR can optionally be placed at `./server/forge-installer.jar` (`server/start.sh` runs it with the configured memory); the `itzg/minecraft-server` image can also install Forge on its own from `VERSION`.
 
@@ -191,20 +198,20 @@ To change fixed values (difficulty, max players, online mode, server name), edit
 | `/var/www/minecraft-server/volumes/data` | Container `/data` volume (world, configs, mods) |
 | `/var/www/minecraft-server/backups` | Zip backups |
 | `resources/icon.png` | Server icon copied to `/data/icon.png` |
-| `scripts/gamerules.sh` | Example RCON gamerule commands (`naturalRegeneration false`, `sleepPercentagePlayer 30`), run manually |
+| `scripts/gamerules.sh` | Example RCON gamerule commands (`naturalRegeneration false`, `playersSleepingPercentage 30`), run manually |
 
 ## Operations
 
 | Task | Command | Notes |
 |------|---------|-------|
-| Deploy / update | `bash deploy.sh` | `docker compose down`, `git pull origin main`, `docker compose up -d --force-recreate` |
+| Deploy / update | `bash deploy.sh` | `git pull origin main`, `docker compose down`, `docker compose up -d --force-recreate` |
 | Stop | `bash stop.sh` | `docker compose down` |
-| Backup | `bash backup.sh` | Stops the server, zips `volumes/` to `backups/volumes-DDMMYYYY-HHMMSS.zip`, deletes backups older than 30 days, starts again |
-| Restore | `bash restoration.sh volumes-DDMMYYYY-HHMMSS.zip` | File name relative to `/var/www/minecraft-server/backups`; replaces `volumes/` and restarts |
-| Update mods / restart | `bash restart.sh` | Backs up, copies mods, recreates the container |
+| Backup | `bash backup.sh` | Stops the server, zips `volumes/` to `backups/volumes-DDMMYYYY-HHMMSS.zip`, deletes backups older than 30 days, starts again (also if the backup fails). `--no-restart` leaves it stopped |
+| Restore | `bash restoration.sh volumes-DDMMYYYY-HHMMSS.zip` | File name relative to `/var/www/minecraft-server/backups` (or an absolute path); checks the zip, stops the server, moves `volumes/` to `volumes.pre-restore-<timestamp>`, extracts the backup and restarts |
+| Update mods / restart | `bash restart.sh` | Backs up, replaces `volumes/data/mods` with `./mods/*.jar` (kept as is if `./mods` has no JARs), recreates the container |
 | Reset world | `bash clean.sh` | Asks for confirmation, stops the server and deletes `volumes/data` |
 
-Backups stop the server for their duration.
+Backups stop the server for their duration. The scripts change to their own directory first, so they can be called from any working directory. After a successful restore, delete the `volumes.pre-restore-*` directory to free the space.
 
 ## Project structure
 
@@ -235,6 +242,12 @@ minecraft-server-bash/
 - **Not reachable from the internet**: verify `GatewayPorts yes` on the VM, the VM firewall rules, and `sudo systemctl status minecraft-tunnel`.
 - **Permission errors on volumes**: re-run `sudo chown -R $USER:$USER /var/www/minecraft-server`.
 - **Scripts fail with path errors**: the repository must live in `/var/www/minecraft-server/configurations/minecraft-server-bash`.
+- **Mods not loaded after an update**: mods are read from `/data/mods`, which is `/var/www/minecraft-server/volumes/data/mods` on the host; run `bash restart.sh` to copy `./mods/*.jar` there.
+- **`install.sh` aborts with "backup.sh failed"**: the existing data could not be backed up (check `zip` and free disk space); nothing was modified.
+
+## Related repositories
+
+- [minecraft-docker](https://github.com/luis122448/minecraft-docker): the predecessor (October 2024). It keeps the data in `./data` inside the repository, with a fixed CurseForge-style `.env`, and has no restore script or SSH tunnel. This repository replaced it from late October 2024.
 
 ## Author
 
