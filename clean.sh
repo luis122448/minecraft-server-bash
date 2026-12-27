@@ -1,5 +1,7 @@
 #!/bin/bash
-set -e
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
 
 # --- Configuration ---
 # This path should match the base directory used in your docker-compose and install scripts.
@@ -21,7 +23,7 @@ echo "Target directory to be deleted: $DATA_DIR"
 echo ""
 
 # Confirmation prompt
-read -p "WARNING: This action is irreversible. Are you sure you want to continue? (y/N): " confirm_delete
+read -r -p "WARNING: This action is irreversible. Are you sure you want to continue? (y/N): " confirm_delete || confirm_delete=""
 
 if [[ ! "$confirm_delete" =~ ^[Yy]$ ]]; then
     echo "Operation cancelled by user."
