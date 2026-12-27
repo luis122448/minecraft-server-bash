@@ -1,237 +1,244 @@
-![Logo del Projecto](./resources/logo.png)
+![Project logo](./resources/logo.png)
 
-# Minecraft Forge Docker Server
+# Minecraft Server Bash
 
-This project is a Minecraft Forge Server that runs in a Docker container. The server is deployed on a remote server using an SSH tunnel. The project includes a deployment script that automates the deployment process.
+Bash scripts to install, run, back up and expose a Vanilla or Forge Minecraft server in Docker.
+
+![Bash](https://img.shields.io/badge/Bash-4EAA25?logo=gnubash&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker_Compose-2496ED?logo=docker&logoColor=white)
+![Minecraft](https://img.shields.io/badge/Minecraft-Vanilla%20%7C%20Forge-62B47A?logo=minecraft&logoColor=white)
+![itzg/minecraft-server](https://img.shields.io/badge/image-itzg%2Fminecraft--server-blue)
+![autossh](https://img.shields.io/badge/autossh-reverse_tunnel-555555?logo=openssh&logoColor=white)
+![systemd](https://img.shields.io/badge/systemd-service-30D475)
 
 ---
+
+## Overview
+
+This repository is a set of shell scripts around the [`itzg/minecraft-server`](https://github.com/itzg/docker-minecraft-server) Docker image. It:
+
+- generates the `.env` file that configures the container (version, server type, game mode, RAM, RCON);
+- prepares the host volume layout under `/var/www/minecraft-server`;
+- copies your Forge mods and server icon into the data volume;
+- starts, stops, redeploys, backs up and restores the server with Docker Compose;
+- optionally publishes the server through a persistent reverse SSH tunnel (autossh + systemd) to a remote VM with a public IP, so a home machine can host the game without opening ports on the local router.
+
+## Features
+
+- **Interactive or flag-driven setup**: `install.sh` accepts flags or prompts for missing values.
+- **Vanilla or Forge**: `TYPE=VANILLA` or `TYPE=FORGE`; Forge mods are copied from `./mods`.
+- **RCON enabled** for remote console access (for example with `mcrcon`).
+- **Zip backups** of the whole volume directory, with automatic deletion of backups older than 30 days.
+- **Restore** from a selected backup file.
+- **Clean reset** of world data, with a confirmation prompt.
+- **Reverse SSH tunnel** for the game and RCON ports, installed as the `minecraft-tunnel` systemd service.
+- Performance defaults: Aikar JVM flags, log timestamps, timezone `America/Lima`.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    P[Players] -->|"25565/tcp"| VM["Remote VM<br/>(public IP, sshd GatewayPorts)"]
+    A[Admin / mcrcon] -->|"25575/tcp"| VM
+    VM <-->|"reverse SSH tunnel<br/>autossh (minecraft-tunnel.service)"| H
+    subgraph H[Host machine]
+        S[Bash scripts] -->|generate| E[.env]
+        E --> C["Docker Compose<br/>itzg/minecraft-server<br/>container: minecraft-server"]
+        C <--> V["/var/www/minecraft-server/volumes/data"]
+        S -->|zip| B["/var/www/minecraft-server/backups"]
+    end
+    L[LAN players] -->|"host-ip:25565"| C
+```
+
 ## Requirements
 
-- docker
-- git
-- tree
-- zip
-- autossh
-- inetutils
-- docker-compose
+On the host machine:
 
----
-## Install Applications Required
+- Linux with `sudo`
+- Docker and the Docker Compose plugin (`docker compose`)
+- `git`, `zip`, `unzip`, `tree`
+- `autossh` (only for the reverse tunnel)
+- [`mcrcon`](https://github.com/Tiiffi/mcrcon) (optional, for the remote console)
 
-- #### Install nrcon ( Ubuntu )
+On the remote VM (only for the tunnel): an SSH server reachable with a key pair, and the game/RCON ports open in its firewall.
+
+### Install mcrcon (optional)
 
 ```bash
-cd /opt
-
+# Ubuntu / Debian
 sudo apt-get update
-sudo apt-get install gcc build-essential make zip unzip tree
+sudo apt-get install gcc build-essential make git zip unzip tree
 
-# Clone the repository
-sudo git clone https://github.com/Tiiffi/mcrcon.git
-cd /opt/mcrcon
-
-sudo make
-sudo make install
-
-# Verify the installation
-mcrcon -help
-```
-
-- #### Install nrcon ( Arch Linux )
-
-```bash
-cd /opt
-
+# Arch Linux
 sudo pacman -S gcc make git zip unzip tree
 
-# Clone the repository
+# Build and install
+cd /opt
 sudo git clone https://github.com/Tiiffi/mcrcon.git
 cd /opt/mcrcon
-
 sudo make
 sudo make install
-
-# Verify the installation
-mcrcon -help
+mcrcon -h
 ```
 
----
-## Setup and Installation
+## Quick start
 
-### Step 1: Create Project Directory 
+The scripts use absolute paths, so the repository must be cloned to `/var/www/minecraft-server/configurations/minecraft-server-bash`.
 
 ```bash
+# 1. Create the base directory and take ownership
 sudo mkdir -p /var/www/minecraft-server/configurations
-```
-
-### Step 2: Set Directory Ownership
-   
-```bash
 sudo chown -R $USER:$USER /var/www/minecraft-server
-```
 
-### Step 3: Clone the Repository
-   
-```bash
+# 2. Clone the repository
 cd /var/www/minecraft-server/configurations
 git clone https://github.com/luis122448/minecraft-server-bash.git
-```
+cd minecraft-server-bash
 
-### Step 5: Add Forge Installer ( Optional )
+# 3. (Forge only) put your mods in ./mods  - see mods/README.md
+cp /path/to/your/mods/*.jar ./mods/
 
-Download the desired Minecraft Forge Installer JAR file from the official [minecraftforge](https://files.minecraftforge.net/net/minecraftforge/forge/)
+# 4. Generate the configuration and prepare the volumes
+sudo bash ./install.sh -v <minecraft_version> -m <game_mode> -t <server_type> -r <ram> -p <rcon_password>
+# example
+sudo bash ./install.sh -v 1.20.1 -m survival -t forge -r 12G -p '<your-rcon-password>'
 
-Please the downloaded file into the `./server/` directory of the cloned repository and rename it to `forge-installer.jar`
-
-```bash
-cp /path/to/forge-*.**.*-**.*.**-installer.jar ./server/forge-installer.jar
-```
-
-**Important:** Ensure the Forge version you download is compatible with the Minecraft version you intend to use.
-
-### Step 6: Add Your Mods
-
-Place all your desired `mod.jar` files into the `./mods/` directory within the cloned repository.
-
-```bash
-# Example: Copy mods from a different location
-cp /path/to/your/mods/*.jar /var/www/minecraft-server/configurations/mods/
-```
-**Important:** All mods must be compatible with the specific version of Minecraft Forge you are installing. Incompatible mods can cause the server to crash.
-
-You can use the tree command to visualize the structure (optional):
-
-```bash
-tree ./mods
-
-./mods
-├── alexsmobs-1.22.8.jar
-├── citadel-2.5.4-1.20.1.jar
-├── Xaeros_Minimap_24.5.0_Forge_1.20.jar
-├── XaerosWorldMap_1.39.0_Forge_1.20.jar
-└── ...
-```
-
-### Step 7: Execute the Installation Script
-    
-Navigate to the project's configurations directory and run the `install.sh` script. 
-
-```bash
-cd /var/www/minecraft-server/configurations/
-sudo bash ./install.sh -v <minecraft_version> -m <modpack_name> -t <server_type> -r <ram_server> -p <password>
-
-# Example
-sudo bash ./install.sh -v 1.20.1 -m survival -t forge -r 12G -p *************
-```
-
-**Note:**
-- `-v` `<minecraft_version>`: The target Minecraft version (e.g., 1.20.1, 1.20.6, 1.21.5). This must match the version of the forge-installer.jar you placed in ./server/.
-- `-m` `<modpack_name>`: A name for your modpack (e.g., forge-custom, my-awesome-mods). Used for internal naming.
-- `-t` `<server_type>`: The type of server (e.g., survival, creative).
-- `-r` `<ram_server>`: The amount of RAM to allocate to the server (e.g., 8G, 12G).
-- `-p` `<password>`: The RCON password for remote console access.
-- All options are required unless otherwise specified.
-
----
-## Local Deployment
-
-### Run the Deployment Script
-
-```bash
+# 5. Start the server
 bash deploy.sh
+sudo docker ps            # container "minecraft-server" should be running
 ```
 
-### Check if the Docker container is running. Look for a container based on your project's image.
-    
-```bash
-sudo docker ps
+### `install.sh` options
+
+| Flag | Meaning | Allowed values / example | Default |
+|------|---------|--------------------------|---------|
+| `-v` | Minecraft version | `1.20.1` | prompted |
+| `-m` | Game mode | `survival`, `creative`, `adventure`, `spectator` | `survival` (prompt) |
+| `-t` | Server type | `vanilla`, `forge` | `vanilla` (prompt) |
+| `-r` | RAM for the JVM / container | `4G`, `12G` | `4G` |
+| `-p` | RCON password | any string | none |
+| `-h` | Show help | | |
+
+Missing options are asked interactively. **Warning:** `install.sh` runs `backup.sh` and then deletes `/var/www/minecraft-server/volumes/data`, so the server starts with a fresh world.
+
+Mods must match the Minecraft/Forge version. A Forge installer JAR can optionally be placed at `./server/forge-installer.jar` (`server/start.sh` runs it with the configured memory); the `itzg/minecraft-server` image can also install Forge on its own from `VERSION`.
+
+### Connecting
+
+| From | Address |
+|------|---------|
+| Same machine | `localhost:25565` |
+| Local network | `<host-lan-ip>:25565` (find it with `hostname -I`) |
+| Internet (with tunnel) | `<remote-vm-public-ip>:25565` |
+| RCON console | `mcrcon -H <host> -P 25575 -p <rcon_password>` |
+
+## Exposing the server with a reverse SSH tunnel
+
+1. On the remote VM, allow forwarded ports to bind publicly in `/etc/ssh/sshd_config` and restart `sshd`:
+
+   ```
+   AllowTcpForwarding yes
+   GatewayPorts yes
+   ```
+
+2. Open `MINECRAFT_SERVER_APP_PORT` and `MINECRAFT_SERVER_RCON_PORT` (25565 and 25575 by default) in the VM firewall / security group.
+3. Copy the private key to `./ssh/key.pem` (git-ignored; see `ssh/README.md`).
+4. Define the tunnel variables in `/etc/environment` on the host (see [Configuration](#configuration)).
+5. Install and start the service:
+
+   ```bash
+   bash ./tunnel/start.sh    # writes, enables and starts minecraft-tunnel.service
+   bash ./tunnel/stop.sh     # stops and disables it
+   ```
+
+## Configuration
+
+### Host variables (`/etc/environment`)
+
+Sourced by the scripts; used by the tunnel.
+
+| Variable | Purpose |
+|----------|---------|
+| `SERVER_HOST` | Public host/IP of the remote VM |
+| `SERVER_USER` | SSH user on the remote VM |
+| `SERVER_LOCAL_USER` | Local user that runs the `minecraft-tunnel` service |
+| `MINECRAFT_SERVER_APP_PORT` | Game port forwarded by the tunnel (25565) |
+| `MINECRAFT_SERVER_RCON_PORT` | RCON port forwarded by the tunnel (25575) |
+
+### Container variables (`.env`, generated by `install.sh`)
+
+| Variable | Value set by the script |
+|----------|-------------------------|
+| `EULA` | `true` |
+| `SERVER_NAME`, `SERVER_PORT` | server name, `25565` |
+| `VERSION` | `-v` |
+| `MINECRAFT_SERVER_APP_PORT`, `MINECRAFT_SERVER_RCON_PORT` | `25565`, `25575` (host port mapping in `docker-compose.yml`) |
+| `TYPE` | `FORGE` or `VANILLA` (`-t`) |
+| `CF_SERVER_MOD`, `CF_BASE_DIR` | Forge only |
+| `ENABLE_RCON`, `RCON_PASSWORD` | `true`, `-p` |
+| `MEMORY`, `INIT_MEMORY`, `MAX_MEMORY` | `-r` |
+| `TZ` | `America/Lima` |
+| `MODE` | `-m` |
+| `DIFFICULTY`, `ALLOW_CHEATS`, `MAX_PLAYERS`, `ONLINE_MODE`, `ALLOW_FLIGHT`, `ICON` | `hard`, `true`, `20`, `false`, `true`, `/data/icon.png` |
+| `USE_AIKAR_FLAGS`, `LOG_TIMESTAMP` | `true`, `true` |
+
+To change fixed values (difficulty, max players, online mode, server name), edit them in `.env` after running `install.sh` and redeploy. `.env`, keys and JARs are git-ignored; never commit them.
+
+### Files and paths
+
+| Path | Purpose |
+|------|---------|
+| `/var/www/minecraft-server/volumes/data` | Container `/data` volume (world, configs, mods) |
+| `/var/www/minecraft-server/backups` | Zip backups |
+| `resources/icon.png` | Server icon copied to `/data/icon.png` |
+| `scripts/gamerules.sh` | Example RCON gamerule commands (`naturalRegeneration false`, `sleepPercentagePlayer 30`), run manually |
+
+## Operations
+
+| Task | Command | Notes |
+|------|---------|-------|
+| Deploy / update | `bash deploy.sh` | `docker compose down`, `git pull origin main`, `docker compose up -d --force-recreate` |
+| Stop | `bash stop.sh` | `docker compose down` |
+| Backup | `bash backup.sh` | Stops the server, zips `volumes/` to `backups/volumes-DDMMYYYY-HHMMSS.zip`, deletes backups older than 30 days, starts again |
+| Restore | `bash restoration.sh volumes-DDMMYYYY-HHMMSS.zip` | File name relative to `/var/www/minecraft-server/backups`; replaces `volumes/` and restarts |
+| Update mods / restart | `bash restart.sh` | Backs up, copies mods, recreates the container |
+| Reset world | `bash clean.sh` | Asks for confirmation, stops the server and deletes `volumes/data` |
+
+Backups stop the server for their duration.
+
+## Project structure
+
+```
+minecraft-server-bash/
+├── install.sh            # generate .env, prepare volumes, copy mods and icon
+├── docker-compose.yml    # itzg/minecraft-server service "minecraft-server"
+├── deploy.sh             # pull and (re)start
+├── stop.sh               # stop
+├── restart.sh            # backup + mods update + restart
+├── backup.sh             # zip backup with 30-day retention
+├── restoration.sh        # restore a backup
+├── clean.sh              # delete world data
+├── mods/                 # Forge mod JARs (git-ignored) + README
+├── server/start.sh       # optional Forge installer runner
+├── scripts/gamerules.sh  # sample RCON gamerules
+├── ssh/                  # key.pem for the tunnel (git-ignored) + README
+├── tunnel/
+│   ├── start.sh          # create and start minecraft-tunnel.service (autossh)
+│   ├── stop.sh           # stop and disable the service
+│   └── deprecated.sh     # old plain-ssh tunnel
+└── resources/            # logo.png, icon.png
 ```
 
-### Access the minecraft server on the source machine
+## Troubleshooting
 
-```bash
-localhost:$MINECRAFT_SERVER_APP_PORT
-```
+- **Server crashes on start with Forge**: check that every mod in `./mods` matches the Minecraft and Forge versions (`sudo docker logs minecraft-server`).
+- **Not reachable from the internet**: verify `GatewayPorts yes` on the VM, the VM firewall rules, and `sudo systemctl status minecraft-tunnel`.
+- **Permission errors on volumes**: re-run `sudo chown -R $USER:$USER /var/www/minecraft-server`.
+- **Scripts fail with path errors**: the repository must live in `/var/www/minecraft-server/configurations/minecraft-server-bash`.
 
-**Note** The Minecraft server application port `$MINECRAFT_SERVER_APP_PORT` and RCON port `$MINECRAFT_SERVER_RCON_PORT` must be open in the firewall of your remote server and potentially
+## Author
 
-### Access the minecraft server in local network
+**Luis Antonio Calvo Quispe**
 
-Execute the following command to get the local IP server `hostname -I`
-Choice the IP address matching the local network, in my case `192.168.100.161`.
-Connect to the Minecraft Server using the following address:
-
-```bash
-192.168.100.161:$MINECRAFT_SERVER_APP_PORT
-```
-
-### Access at cpnsole of the Minecraft Server
-    
-```bash
-mcrcon -H $IP -P $MINECRAFT_SERVER_RCON_PORT -p $RCON_PASSWORD
-```
-
-**Note:** The `$IP` variable is the `IP` address of the server, review before step for more information.
-
----
-## Server Deployment
-
-For Server Deployment, this requires an virtual machine in cloud service, Recommended: AWS EC2 free tier.
-AWS EC2 free tier: https://aws.amazon.com/ec2/
-
-- Need open ports: $MINECRAFT_SERVER_APP_PORT, $MINECRAFT_SERVER_RCON_PORT
-- Key.pem file
-
-1. **Enable Port Forwarding and Gateway in SSH**
-
-```bash
-sudo nano /etc/ssh/ssh_config
-```
-
-```
-AllowTcpForwarding yes
-GatewayPorts yes
-```
-
-2. **Copy and paste key.pem in the following directory**
-    
-```bash
-./ssh/key.pem
-```
-
-**Note:** The key.pem file is used to access the server via SSH.
-
-3. **Initialize the SSH tunnel**
-    
-```bash
-bash ./tunnel/start.sh
-```
-
-## Maintenance
-
-1. **Backup the Minecraft Server**
-    
-```bash
-bash backup.sh
-```
-
-**Note:** The backup is stored in the /var/www/minecraft-server/backups directory.
-**Important:** This process stops the Minecraft Server.
-
-2. **Restore the Minecraft Server**
-    
-```bash
-bash restore.sh volume-DDMMYYYY-HHMMSS.zip
-```
-
-3. **Update mods collection**
-    
-Update the mods collection in the /var/www/minecraft-server/configurations/mods directory.
-And execute the restart script.
-
-```bash
-bash restart.sh
-```
-
-**Note:** This proccess automatically generaction backup of the server.
-**Important:** This process stops the Minecraft Server.
+- Portal: [bbg.pe](https://bbg.pe)
+- GitHub: [@luis122448](https://github.com/luis122448)
