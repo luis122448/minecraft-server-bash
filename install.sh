@@ -1,5 +1,8 @@
 #!/bin/bash
-set -e
+set -euo pipefail
+
+# Relative paths (./server, ./mods, ./resources, .env) are resolved from the repository
+cd "$(dirname "${BASH_SOURCE[0]}")"
 
 # --- Configuration Variables ---
 SCRIPT_NAME=$(basename "$0")
@@ -11,6 +14,7 @@ ENV_FILE_BAK=".env.bak"
 RAM_SERVER="4G" # Default RAM allocation
 SERVER_DIR="/var/www/minecraft-server" # Base server directory
 RCON_PASSWORD="" # RCON password (should be set in environment)
+FORCE=false     # Delete existing world data without asking (-f / --force)
 
 # --- Functions ---
 
@@ -26,9 +30,11 @@ show_usage() {
     echo "  -t <type>     Specify the server type (vanilla, forge)"
     echo "  -r <ram>      Specify the RAM allocation for the server (default: ${RAM_SERVER})"
     echo "  -p <password> Specify the RCON password"
+    echo "  -f, --force   Delete the existing world data (after a backup) without asking"
     echo "  -h            Show this help message"
     echo ""
     echo "If options are not provided, the script will prompt for them."
+    echo "Existing world data is kept unless you confirm the reset or pass --force."
 }
 
 # Prompts for input with validation
@@ -41,9 +47,9 @@ prompt_input() {
     local input_value=""
     while true; do
         if [ -n "$default_value" ]; then
-            read -p "$prompt_text [$default_value]: " input_value
+            read -r -p "$prompt_text [$default_value]: " input_value
         else
-            read -p "$prompt_text: " input_value
+            read -r -p "$prompt_text: " input_value
         fi
 
         # Use default if input is empty and default exists
@@ -57,10 +63,11 @@ prompt_input() {
             echo "Error: This value is required."
         elif [ -n "$allowed_values" ]; then
             # Convert input to lowercase for case-insensitive comparison
-            local lower_input=$(echo "$input_value" | tr '[:upper:]' '[:lower:]')
+            local lower_input lower_val
+            lower_input=$(echo "$input_value" | tr '[:upper:]' '[:lower:]')
             local found=false
             for val in $allowed_values; do
-                local lower_val=$(echo "$val" | tr '[:upper:]' '[:lower__]')
+                lower_val=$(echo "$val" | tr '[:upper:]' '[:lower:]')
                 if [ "$lower_input" == "$lower_val" ]; then
                     input_value="$lower_input" # Store the validated lowercase value
                     found=true
@@ -78,7 +85,7 @@ prompt_input() {
         fi
     done
     # Assign the validated value back to the variable passed by name
-    eval "$var_name='$input_value'"
+    printf -v "$var_name" '%s' "$input_value"
 }
 
 # --- Main Script Logic ---
@@ -88,7 +95,18 @@ prompt_input() {
 source /etc/environment || echo "Warning: Could not source /etc/environment"
 
 # --- Argument Parsing ---
-while getopts ":v:m:t:h:r:p:" opt; do
+# Translate the long option --force into -f for getopts
+ARGS=()
+for arg in "$@"; do
+    if [ "$arg" = "--force" ]; then
+        ARGS+=("-f")
+    else
+        ARGS+=("$arg")
+    fi
+done
+set -- "${ARGS[@]+"${ARGS[@]}"}"
+
+while getopts ":v:m:t:hr:p:f" opt; do
     case $opt in
         v)
             MC_VERSION="$OPTARG"
@@ -104,6 +122,9 @@ while getopts ":v:m:t:h:r:p:" opt; do
             ;;
         p)
             RCON_PASSWORD="$OPTARG"
+            ;;
+        f)
+            FORCE=true
             ;;
         h)
             show_usage
@@ -152,6 +173,18 @@ fi
 if [ -z "$RAM_SERVER" ]; then
     prompt_input "Enter RAM allocation for server (e.g., 2G, 4G)" RAM_SERVER "" "4G"
 fi
+
+# Normalize and validate values given as flags
+MC_MODE=$(echo "$MC_MODE" | tr '[:upper:]' '[:lower:]')
+MC_TYPE=$(echo "$MC_TYPE" | tr '[:upper:]' '[:lower:]')
+case "$MC_MODE" in
+    survival|creative|adventure|spectator) ;;
+    *) echo "Error: Invalid game mode '$MC_MODE'. Allowed values are: survival creative adventure spectator" >&2; exit 1 ;;
+esac
+case "$MC_TYPE" in
+    vanilla|forge) ;;
+    *) echo "Error: Invalid server type '$MC_TYPE'. Allowed values are: vanilla forge" >&2; exit 1 ;;
+esac
 
 echo ""
 echo "--- Configuration Summary ---"
@@ -255,30 +288,36 @@ fi
 
 # --- Server Data Management ---
 
-# Backup server data (assuming backup.sh exists and works)
-echo "Running backup script..."
-if [ -f "./backup.sh" ]; then
-    bash ./backup.sh || echo "Warning: backup.sh failed."
+DATA_DIR="$SERVER_DIR/volumes/data"
+
+# Existing world data is never deleted unless the user confirms or passes --force,
+# and it is always backed up before this script modifies it.
+if [ -d "$DATA_DIR" ] && [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]; then
+    WIPE_DATA=false
+    if [ "$FORCE" = true ]; then
+        WIPE_DATA=true
+    elif [ -t 0 ]; then
+        read -r -p "Existing world data found in $DATA_DIR. Delete it and start a fresh world? A backup is made first. (y/N): " confirm_delete || confirm_delete=""
+        if [[ "$confirm_delete" =~ ^[Yy]$ ]]; then
+            WIPE_DATA=true
+        fi
+    fi
+
+    # Backup server data and leave the server stopped while it is modified
+    echo "Running backup script..."
+    bash ./backup.sh --no-restart || { echo "Error: backup.sh failed. Aborting so no data is modified without a backup." >&2; exit 1; }
+    echo "Backup finished."
+
+    if [ "$WIPE_DATA" = true ]; then
+        echo "Removing current server data ($DATA_DIR)..."
+        rm -rf "$DATA_DIR" || { echo "Error: Failed to remove server data." >&2; exit 1; }
+        echo "Server data removed. A new world will be generated on the next start."
+    else
+        echo "Keeping the existing world data in $DATA_DIR (use --force to reset it)."
+    fi
 else
-    echo "Warning: backup.sh not found in the current directory. Skipping backup."
+    echo "No existing world data in $DATA_DIR. Skipping backup."
 fi
-echo "Backup process finished (or skipped)."
-
-# Remove current server data (this will cause the server to regenerate a new world!)
-# Only do this if you intend to start with a fresh world or if the Docker image handles persistence differently.
-# CAUTION: This removes your world!
-echo "Removing current server data ($SERVER_DIR/volumes/data)..."
-# Add a confirmation prompt if this is destructive behavior!
-# read -p "WARNING: This will delete your current world data. Continue? (y/N): " confirm_delete
-# if [[ "$confirm_delete" =~ ^[Yy]$ ]]; then
-    rm -rf "$SERVER_DIR/volumes/data" || { echo "Error: Failed to remove server data."; exit 1; }
-    echo "Server data removed."
-# else
-#    echo "Data removal skipped by user."
-#    # Decide if you should exit or continue without clearing data
-#    # If continuing, the next steps (initialize/copy) might be incorrect
-# fi
-
 
 # Initialize server data - This part seems specific to a particular Docker image/setup
 # It zips a local 'server' directory and copies it to the volumes. This is unusual.
@@ -344,4 +383,4 @@ fi
 
 echo ""
 echo "Minecraft server initial configuration complete."
-echo "You should now be able to start your Docker container using docker-compose."
+echo "Start the server with: bash deploy.sh"
